@@ -9,11 +9,12 @@ from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote_plus, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 from dotenv import load_dotenv
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import BrowserContext, Page, sync_playwright
 
 BASE_DIR = Path(__file__).resolve().parent
 PRODUCTS_FILE = BASE_DIR / "products.json"
@@ -54,9 +55,39 @@ class PriceInfo:
     current_price: float | None
     compare_price: float | None
     source: str
+    store: str = ""
+    resolved_url: str = ""
     http_status: int | None = None
     page_title: str = ""
     body_snippet: str = ""
+
+
+def extract_store_from_url(url: str) -> str:
+    """Päättelee kaupan nimen URL-osoitteen verkkotunnuksesta."""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return ""
+    if not host:
+        return ""
+    if host.startswith("www."):
+        host = host[4:]
+    label = host.split(".")[0]
+    return label.capitalize() if label else ""
+
+
+def _normalize_tokens(text: str) -> list[str]:
+    return [t for t in re.split(r"[^a-z0-9äöå]+", text.lower()) if t]
+
+
+def _match_score(query: str, title: str) -> float:
+    q_tokens = _normalize_tokens(query)
+    if not q_tokens:
+        return 0.0
+    t_text = title.lower()
+    t_tokens = set(_normalize_tokens(title))
+    hits = sum(1 for qt in q_tokens if qt in t_tokens or qt in t_text)
+    return hits / len(q_tokens)
 
 
 def parse_price_number(raw: Any) -> float | None:
@@ -441,9 +472,315 @@ def fetch_product_price(page: Page, url: str) -> PriceInfo:
         current_price=current_price,
         compare_price=compare_price,
         source=source,
+        store=extract_store_from_url(url),
+        resolved_url=url,
         http_status=http_status,
         page_title=page_title,
         body_snippet=body_snippet,
+    )
+
+
+def search_hintaopas(context: BrowserContext, query: str) -> PriceInfo | None:
+    """Hakee tuotteen Hintaopas.fi-palvelusta ja palauttaa halvimman Suomeen toimittavan tarjouksen."""
+    search_url = f"https://hintaopas.fi/search?search={quote_plus(query)}"
+    page = context.new_page()
+    try:
+        resp = page.goto(search_url, wait_until="domcontentloaded", timeout=45000)
+        status = resp.status if resp else None
+        if status and status >= 400:
+            print(f"  [Hintaopas] Haku estetty tai epäonnistui (HTTP {status}).")
+            return None
+        accept_cookies_if_present(page)
+        page.wait_for_timeout(2500)
+
+        title = page.title()
+        if "pieni hetki" in title.lower() or "cloudflare" in title.lower():
+            print("  [Hintaopas] Turvatarkistus esti automaattisen haun.")
+            return None
+
+        # Kerää ehdokkaat ensisijaisesti ItemList JSON-LD:stä
+        candidates: list[dict[str, Any]] = []
+        for raw in page.locator('script[type="application/ld+json"]').all_inner_texts():
+            try:
+                data = json.loads(raw.strip())
+            except json.JSONDecodeError:
+                continue
+            for node in _iter_jsonld_nodes(data):
+                if str(node.get("@type", "")).lower() == "itemlist":
+                    for item_wrap in node.get("itemListElement", []):
+                        item = item_wrap.get("item", item_wrap) if isinstance(item_wrap, dict) else None
+                        if not isinstance(item, dict):
+                            continue
+                        item_name = str(item.get("name", "")).strip()
+                        item_url = str(item.get("url") or item.get("@id") or "").split("#")[0].strip()
+                        if not item_name or not item_url:
+                            continue
+                        offers = item.get("offers")
+                        offer_price = None
+                        if isinstance(offers, dict):
+                            offer_price = parse_price_number(offers.get("price") or offers.get("lowPrice"))
+                        candidates.append(
+                            {
+                                "name": item_name,
+                                "url": item_url,
+                                "price": offer_price,
+                                "score": _match_score(query, item_name),
+                            }
+                        )
+
+        # Fallback: poimi suoraan hakutulosten tuotelinkeistä
+        if not candidates:
+            raw_links = page.evaluate(
+                """() => Array.from(document.querySelectorAll('a[href*="product.php?p="]'))
+                  .map(a => ({
+                    name: (a.innerText || '').trim(),
+                    url: a.href.split('#')[0]
+                  }))
+                  .filter(x => x.name && x.url)"""
+            )
+            for link in raw_links:
+                candidates.append(
+                    {
+                        "name": link["name"],
+                        "url": link["url"],
+                        "price": None,
+                        "score": _match_score(query, link["name"]),
+                    }
+                )
+
+        matching = [c for c in candidates if c["score"] >= 0.5]
+        if not matching:
+            print("  [Hintaopas] Hakusanalla ei löytynyt osuvia tuotteita.")
+            return None
+
+        # Suositaan varastossa olevia (hinta tiedossa), parasta osumaa ja halvinta hintaa
+        matching.sort(
+            key=lambda c: (
+                0 if c["price"] is not None else 1,
+                -c["score"],
+                c["price"] if c["price"] is not None else 999999.0,
+            )
+        )
+        best = matching[0]
+        product_url = best["url"]
+
+        page.wait_for_timeout(1200)
+        prod_resp = page.goto(product_url, wait_until="domcontentloaded", timeout=45000)
+        prod_status = prod_resp.status if prod_resp else None
+        if prod_status and prod_status >= 400:
+            if best["price"] is not None:
+                return PriceInfo(
+                    current_price=best["price"],
+                    compare_price=None,
+                    source="Hintaopas",
+                    store="Hintaopas",
+                    resolved_url=product_url,
+                    http_status=prod_status,
+                )
+            print(f"  [Hintaopas] Tuotesivun avaus estetty (HTTP {prod_status}).")
+            return None
+        accept_cookies_if_present(page)
+        page.wait_for_timeout(2500)
+
+        offer_rows = page.evaluate(
+            """() => {
+              const rows = [];
+              const links = Array.from(document.querySelectorAll('a[href*="/go-to-shop/"]'));
+              for (const a of links) {
+                const text = (a.innerText || '').replace(/\\s+/g, ' ').trim();
+                let parentText = '';
+                let cur = a.parentElement;
+                for (let i = 0; i < 3 && cur; i++) {
+                  const t = (cur.innerText || '').replace(/\\s+/g, ' ').trim();
+                  if (t.length > text.length && t.length < 320) {
+                    parentText = t;
+                    break;
+                  }
+                  cur = cur.parentElement;
+                }
+                rows.push({ href: a.href, text, parentText });
+              }
+              return rows;
+            }"""
+        )
+
+        parsed_offers: list[tuple[float, float | None, str]] = []
+        for row in offer_rows:
+            row_prices = extract_prices_from_text(row.get("text", ""))
+            if not row_prices:
+                continue
+            offer_price = row_prices[0]
+
+            # Kaupan nimi on linkkitekstin ensimmäinen pilkulla erotettu osa (esim. "Boozt, ...")
+            first_part = row.get("text", "").split(",")[0].strip()
+            store_name = first_part if first_part and "€" not in first_part and len(first_part) <= 45 else "Hintaopas"
+
+            # Etsi mahdollinen yliviivattu / edeltävä vertailuhinta samasta rivikontista
+            compare_price = None
+            parent_prices = extract_prices_from_text(row.get("parentText", ""))
+            higher = [p for p in parent_prices if p > offer_price + 0.01]
+            if higher:
+                compare_price = higher[0]
+
+            parsed_offers.append((offer_price, compare_price, store_name))
+
+        if parsed_offers:
+            parsed_offers.sort(key=lambda x: x[0])
+            cheapest_price, cheapest_compare, store_name = parsed_offers[0]
+            return PriceInfo(
+                current_price=cheapest_price,
+                compare_price=cheapest_compare,
+                source="Hintaopas",
+                store=store_name,
+                resolved_url=product_url,
+                http_status=prod_status,
+            )
+
+        # Fallback: tuotteen JSON-LD AggregateOffer (jos kauppalinkkejä ei jäsennetty)
+        jsonld_current, jsonld_compare = extract_from_jsonld(page)
+        if jsonld_current is not None:
+            return PriceInfo(
+                current_price=jsonld_current,
+                compare_price=jsonld_compare,
+                source="Hintaopas",
+                store="Hintaopas",
+                resolved_url=product_url,
+                http_status=prod_status,
+            )
+
+        print(f"  [Hintaopas] Tuote löytyi ({best['name']}), mutta aktiivisia hintatarjouksia ei ollut varastossa.")
+        return None
+    except Exception as exc:
+        print(f"  [Hintaopas] Haku epäonnistui: {exc}")
+        return None
+    finally:
+        page.close()
+
+
+def search_spot_a_shop(context: BrowserContext, query: str) -> PriceInfo | None:
+    """Hakee muotituotteen Spot-A-Shopista (ohitetaan siististi, jos palvelu ei ole aktiivinen)."""
+    search_url = f"https://www.spot-a-shop.fi/search?q={quote_plus(query)}"
+    page = context.new_page()
+    try:
+        resp = page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
+        status = resp.status if resp else None
+        if status and status >= 400:
+            return None
+        accept_cookies_if_present(page)
+        page.wait_for_timeout(2000)
+
+        body_lower = (page.inner_text("body") or "").lower()
+        if "osta tämä verkko-osoite" in body_lower or "seo.domains" in body_lower:
+            print("  [Spot-A-Shop] Verkkotunnus ei ole aktiivisessa kauppahakukäytössä – ohitetaan.")
+            return None
+
+        cards = page.evaluate(
+            """() => Array.from(document.querySelectorAll('article, [class*="product" i]'))
+              .map(el => ({
+                text: (el.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 260),
+                href: (el.querySelector('a') || {}).href || ''
+              }))
+              .filter(c => c.href && /€/.test(c.text))
+              .slice(0, 25)"""
+        )
+
+        best_offer: tuple[float, float | None, str, str] | None = None
+        for card in cards:
+            if _match_score(query, card["text"]) < 0.5:
+                continue
+            prices = extract_prices_from_text(card["text"])
+            if not prices:
+                continue
+            current = min(prices)
+            higher = [p for p in prices if p > current + 0.01]
+            compare = max(higher) if higher else None
+            if best_offer is None or current < best_offer[0]:
+                best_offer = (current, compare, "Spot-A-Shop", card["href"])
+
+        if best_offer:
+            return PriceInfo(
+                current_price=best_offer[0],
+                compare_price=best_offer[1],
+                source="Spot-A-Shop",
+                store=best_offer[2],
+                resolved_url=best_offer[3],
+                http_status=status,
+            )
+        return None
+    except Exception as exc:
+        print(f"  [Spot-A-Shop] Haku epäonnistui: {exc}")
+        return None
+    finally:
+        page.close()
+
+
+def search_hinta_fi(context: BrowserContext, query: str) -> PriceInfo | None:
+    """Toissijainen haku Hinta.fi-palvelusta suomalaisille verkkokaupoille."""
+    search_url = f"https://hinta.fi/haku?q={quote_plus(query)}"
+    page = context.new_page()
+    try:
+        resp = page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
+        status = resp.status if resp else None
+        if status and status >= 400:
+            return None
+        accept_cookies_if_present(page)
+        page.wait_for_timeout(1500)
+
+        rows = page.evaluate(
+            """() => Array.from(document.querySelectorAll('tr, li, article'))
+              .map(el => ({
+                text: (el.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 220),
+                href: (el.querySelector('a[href*="/"]')?.href) || ''
+              }))
+              .filter(r => r.href && /€/.test(r.text))
+              .slice(0, 20)"""
+        )
+        best: tuple[float, str] | None = None
+        for row in rows:
+            if _match_score(query, row["text"]) < 0.5:
+                continue
+            prices = extract_prices_from_text(row["text"])
+            if not prices:
+                continue
+            price_val = prices[0]
+            if best is None or price_val < best[0]:
+                best = (price_val, row["href"])
+
+        if best:
+            return PriceInfo(
+                current_price=best[0],
+                compare_price=None,
+                source="Hinta.fi",
+                store="Hinta.fi",
+                resolved_url=best[1],
+                http_status=status,
+            )
+        return None
+    except Exception:
+        return None
+    finally:
+        page.close()
+
+
+def fetch_price_by_search(context: BrowserContext, query: str) -> PriceInfo:
+    """Etsii tuotteen hakusanalla Suomeen toimittavista kaupoista ja valitsee halvimman tarjouksen."""
+    results: list[PriceInfo] = []
+
+    for finder in (search_hintaopas, search_spot_a_shop, search_hinta_fi):
+        info = finder(context, query)
+        if info is not None and info.current_price is not None:
+            results.append(info)
+
+    if results:
+        results.sort(key=lambda r: r.current_price if r.current_price is not None else 999999.0)
+        return results[0]
+
+    return PriceInfo(
+        current_price=None,
+        compare_price=None,
+        source="Hakusanahaku",
+        store="",
+        resolved_url=f"https://hintaopas.fi/search?search={quote_plus(query)}",
     )
 
 
@@ -465,7 +802,7 @@ def build_alert_message(
     discount_percent: float | None,
 ) -> str:
     name = product["name"]
-    url = product["url"]
+    url = price_info.resolved_url or product.get("url", "")
     target_price = parse_price_number(product.get("target_price"))
     target_discount = product.get("target_discount_percent")
 
@@ -475,6 +812,9 @@ def build_alert_message(
         f"Tuote: {name}",
         f"Nykyinen hinta: {format_eur(price_info.current_price)}",
     ]
+
+    if price_info.store:
+        lines.append(f"Kauppa: {price_info.store}")
 
     if price_info.compare_price is not None and discount_percent is not None:
         lines.append(
@@ -489,7 +829,8 @@ def build_alert_message(
     if targets:
         lines.append(f"Ehto: {', '.join(targets)}")
 
-    lines.append(f"Linkki: {url}")
+    if url:
+        lines.append(f"Linkki: {url}")
     return "\n".join(lines)
 
 
@@ -591,6 +932,16 @@ def current_timestamp_iso() -> str:
         return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def get_product_key(product: dict[str, Any]) -> str:
+    url = str(product.get("url") or "").strip()
+    if url:
+        return url
+    search_query = str(product.get("search_query") or "").strip()
+    if search_query:
+        return f"search:{search_query}"
+    return ""
+
+
 def run(dry_run: bool = False) -> int:
     load_dotenv(BASE_DIR / ".env")
 
@@ -602,11 +953,13 @@ def run(dry_run: bool = False) -> int:
     if not isinstance(existing_deals, list):
         existing_deals = []
     original_deals = json.dumps(existing_deals, sort_keys=True, ensure_ascii=False)
-    existing_deals_by_url = {
-        str(d.get("url", "")).strip(): d
-        for d in existing_deals
-        if isinstance(d, dict) and d.get("url")
-    }
+    existing_deals_by_key: dict[str, dict[str, Any]] = {}
+    for d in existing_deals:
+        if not isinstance(d, dict):
+            continue
+        key = str(d.get("source_key") or d.get("url") or "").strip()
+        if key:
+            existing_deals_by_key[key] = d
 
     if not products:
         print("products.json on tyhjä tai puuttuu.")
@@ -646,35 +999,53 @@ def run(dry_run: bool = False) -> int:
 
         for product in products:
             name = product.get("name", "Nimetön tuote")
-            url = product.get("url", "").strip()
-            if not url:
-                print(f"[VAROITUS] Tuotteelta '{name}' puuttuu URL – ohitetaan.")
+            url = str(product.get("url") or "").strip()
+            search_query = str(product.get("search_query") or "").strip()
+            product_key = get_product_key(product)
+
+            if not product_key:
+                print(f"[VAROITUS] Tuotteelta '{name}' puuttuu URL ja hakusana – ohitetaan.")
                 continue
 
             print(f"\nTarkistetaan: {name}")
-            print(f"  URL: {url}")
-
-            page = context.new_page()
-            try:
-                price_info = fetch_product_price(page, url)
-            except Exception as exc:
-                print(f"  [VAROITUS] Sivun luku epäonnistui: {exc} – jatketaan seuraavaan tuotteeseen.")
-                if url in existing_deals_by_url:
-                    new_deals.append(existing_deals_by_url[url])
-                continue
-            finally:
-                page.close()
+            if url:
+                print(f"  URL: {url}")
+                page = context.new_page()
+                try:
+                    price_info = fetch_product_price(page, url)
+                except Exception as exc:
+                    print(f"  [VAROITUS] Sivun luku epäonnistui: {exc} – jatketaan seuraavaan tuotteeseen.")
+                    if product_key in existing_deals_by_key:
+                        new_deals.append(existing_deals_by_key[product_key])
+                    continue
+                finally:
+                    page.close()
+            else:
+                print(f"  Hakusana: {search_query}")
+                try:
+                    price_info = fetch_price_by_search(context, search_query)
+                except Exception as exc:
+                    print(f"  [VAROITUS] Hakusanahaku epäonnistui: {exc} – jatketaan seuraavaan tuotteeseen.")
+                    if product_key in existing_deals_by_key:
+                        new_deals.append(existing_deals_by_key[product_key])
+                    continue
 
             if price_info.current_price is None:
-                print(
-                    f"  [VAROITUS] Nykyistä hintaa ei saatu luettua "
-                    f"(HTTP {price_info.http_status}, otsikko: '{price_info.page_title}'). "
-                    f"Jatketaan seuraavaan tuotteeseen."
-                )
-                if price_info.body_snippet:
-                    print(f"  [VAROITUS] Sivun tekstiä: {price_info.body_snippet}")
-                if url in existing_deals_by_url:
-                    new_deals.append(existing_deals_by_url[url])
+                if url:
+                    print(
+                        f"  [VAROITUS] Nykyistä hintaa ei saatu luettua "
+                        f"(HTTP {price_info.http_status}, otsikko: '{price_info.page_title}'). "
+                        f"Jatketaan seuraavaan tuotteeseen."
+                    )
+                    if price_info.body_snippet:
+                        print(f"  [VAROITUS] Sivun tekstiä: {price_info.body_snippet}")
+                else:
+                    print(
+                        f"  [VAROITUS] Hakusanalla '{search_query}' ei löytynyt aktiivista hintaa "
+                        f"Suomeen toimittavista kaupoista. Jatketaan seuraavaan tuotteeseen."
+                    )
+                if product_key in existing_deals_by_key:
+                    new_deals.append(existing_deals_by_key[product_key])
                 continue
 
             discount_percent = calculate_discount_percent(
@@ -688,8 +1059,9 @@ def run(dry_run: bool = False) -> int:
                 if discount_percent is not None
                 else "-"
             )
+            store_info = f" | Kauppa: {price_info.store}" if price_info.store else ""
             print(
-                f"  Lähde: {price_info.source} | "
+                f"  Lähde: {price_info.source}{store_info} | "
                 f"Nykyinen hinta: {format_eur(price_info.current_price)} | "
                 f"Vertailuhinta: {compare_str} | "
                 f"Alennus: {discount_str}"
@@ -700,32 +1072,37 @@ def run(dry_run: bool = False) -> int:
                 price_info.current_price,
                 discount_percent,
             )
-            prev_entry = state.get(url)
+            prev_entry = state.get(product_key)
             prev_alerted_price = (
                 parse_price_number(prev_entry.get("last_alerted_price"))
                 if isinstance(prev_entry, dict)
                 else parse_price_number(prev_entry)
             )
+            deal_url = price_info.resolved_url or url
 
             if condition_met:
-                new_deals.append(
-                    {
-                        "name": name,
-                        "url": url,
-                        "current_price": round(price_info.current_price, 2),
-                        "compare_price": (
-                            round(price_info.compare_price, 2)
-                            if price_info.compare_price is not None
-                            else None
-                        ),
-                        "discount_percent": (
-                            round(discount_percent, 1)
-                            if discount_percent is not None
-                            else None
-                        ),
-                        "checked_at": current_timestamp_iso(),
-                    }
-                )
+                deal_entry: dict[str, Any] = {
+                    "name": name,
+                    "store": price_info.store or extract_store_from_url(deal_url),
+                    "url": deal_url,
+                    "current_price": round(price_info.current_price, 2),
+                    "compare_price": (
+                        round(price_info.compare_price, 2)
+                        if price_info.compare_price is not None
+                        else None
+                    ),
+                    "discount_percent": (
+                        round(discount_percent, 1)
+                        if discount_percent is not None
+                        else None
+                    ),
+                    "checked_at": current_timestamp_iso(),
+                }
+                if search_query:
+                    deal_entry["source_key"] = product_key
+                    deal_entry["search_query"] = search_query
+                new_deals.append(deal_entry)
+
                 should_notify = (
                     prev_alerted_price is None
                     or price_info.current_price < prev_alerted_price - 1e-6
@@ -741,7 +1118,7 @@ def run(dry_run: bool = False) -> int:
                         tg_ok = send_telegram_alert(message)
                         email_ok = send_email_alert(subject, message)
                         if tg_ok or email_ok:
-                            state[url] = {
+                            state[product_key] = {
                                 "name": name,
                                 "last_alerted_price": round(price_info.current_price, 2),
                             }
@@ -752,8 +1129,8 @@ def run(dry_run: bool = False) -> int:
                     )
             else:
                 print("  -> Ehto ei täyty.")
-                if not dry_run and url in state:
-                    del state[url]
+                if not dry_run and product_key in state:
+                    del state[product_key]
                     print("  -> Tila nollattu (hinta nousi takaisin yli rajan).")
 
         browser.close()

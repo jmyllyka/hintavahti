@@ -81,6 +81,20 @@
       <form id="add-product-form" class="product-form" novalidate>
         <h3 class="form-title">Lisää uusi tuote seurantaan</h3>
 
+        <div class="field field-mode">
+          <span class="field-label">Seurantatapa</span>
+          <div class="segmented" role="radiogroup" aria-label="Seurantatapa">
+            <label class="segmented-option">
+              <input type="radio" name="add-tracking-mode" value="url" checked>
+              <span>Suora tuotelinkki (URL)</span>
+            </label>
+            <label class="segmented-option">
+              <input type="radio" name="add-tracking-mode" value="search">
+              <span>Hae kaikista Suomeen toimittavista kaupoista (Tuotteen nimi / malli)</span>
+            </label>
+          </div>
+        </div>
+
         <div class="form-grid">
           <div class="field">
             <label for="add-name">Tuotteen nimi</label>
@@ -94,11 +108,11 @@
           </div>
 
           <div class="field">
-            <label for="add-url">Tuotesivun URL-osoite</label>
+            <label for="add-target-input" id="add-target-label">Tuotesivun URL-osoite</label>
             <input
               type="url"
-              id="add-url"
-              name="url"
+              id="add-target-input"
+              name="target"
               placeholder="https://..."
               required
             >
@@ -213,13 +227,27 @@
       <input type="hidden" id="edit-index">
 
       <div class="field">
+        <span class="field-label">Seurantatapa</span>
+        <div class="segmented" role="radiogroup" aria-label="Muokattava seurantatapa">
+          <label class="segmented-option">
+            <input type="radio" name="edit-tracking-mode" value="url" checked>
+            <span>Suora tuotelinkki (URL)</span>
+          </label>
+          <label class="segmented-option">
+            <input type="radio" name="edit-tracking-mode" value="search">
+            <span>Hae Suomeen toimittavista kaupoista</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="field">
         <label for="edit-name">Tuotteen nimi</label>
         <input type="text" id="edit-name" required>
       </div>
 
       <div class="field">
-        <label for="edit-url">Tuotesivun URL-osoite</label>
-        <input type="url" id="edit-url" required>
+        <label for="edit-target-input" id="edit-target-label">Tuotesivun URL-osoite</label>
+        <input type="url" id="edit-target-input" required>
       </div>
 
       <div class="field">

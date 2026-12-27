@@ -27,7 +27,7 @@ Koska `jmyllyka/hintavahti` on yksityinen repositorio, selainkäyttöliittymä l
 
 Voit hallita tuotteita joko suoraan Hintavahti-verkkosivun kautta tai muokkaamalla [`products.json`](products.json)-tiedostoa GitHubin web-käyttöliittymässä (*Edit this file*).
 
-Jokaisella tuotteella on nimi (`name`), URL-osoite (`url`) sekä joko:
+Jokaisella tuotteella on nimi (`name`), joko suora URL-osoite (`url`) TAI hakusana (`search_query`, joka hakee tuotetta Suomeen toimittavista kaupoista), sekä joko:
 - **`target_discount_percent`**: vaadittu alennusprosentti normaalihinnasta / vertailuhinnasta (esim. `40` tarkoittaa vähintään 40 % alennusta), **TAI**
 - **`target_price`**: tavoitehinta euroina (esim. `49.90`).
 
@@ -38,6 +38,11 @@ Jokaisella tuotteella on nimi (`name`), URL-osoite (`url`) sekä joko:
   {
     "name": "Tuotteen nimi (alennusprosentilla)",
     "url": "https://esimerkki.fi/tuote-1",
+    "target_discount_percent": 40
+  },
+  {
+    "name": "Tuotteen nimi (hakusanalla)",
+    "search_query": "Diesel D-Vider",
     "target_discount_percent": 40
   },
   {

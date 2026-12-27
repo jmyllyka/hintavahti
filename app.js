@@ -35,7 +35,8 @@ const els = {
   clearTokenBtn: document.getElementById("clear-token-btn"),
   addForm: document.getElementById("add-product-form"),
   addName: document.getElementById("add-name"),
-  addUrl: document.getElementById("add-url"),
+  addTargetLabel: document.getElementById("add-target-label"),
+  addTargetInput: document.getElementById("add-target-input"),
   addConditionLabel: document.getElementById("add-condition-label"),
   addConditionValue: document.getElementById("add-condition-value"),
   addSubmitBtn: document.getElementById("add-submit-btn"),
@@ -43,7 +44,8 @@ const els = {
   editForm: document.getElementById("edit-product-form"),
   editIndex: document.getElementById("edit-index"),
   editName: document.getElementById("edit-name"),
-  editUrl: document.getElementById("edit-url"),
+  editTargetLabel: document.getElementById("edit-target-label"),
+  editTargetInput: document.getElementById("edit-target-input"),
   editConditionLabel: document.getElementById("edit-condition-label"),
   editConditionValue: document.getElementById("edit-condition-value"),
   editSubmitBtn: document.getElementById("edit-submit-btn"),
@@ -279,6 +281,14 @@ function renderDeals() {
     title.className = "deal-title";
     title.textContent = deal.name || "Tuote";
 
+    const storeText = deal.store || getDomain(deal.url);
+    let storeBadge = null;
+    if (storeText) {
+      storeBadge = document.createElement("span");
+      storeBadge.className = "deal-store";
+      storeBadge.textContent = `Kauppa: ${storeText}`;
+    }
+
     const prices = document.createElement("div");
     prices.className = "deal-prices";
 
@@ -294,7 +304,9 @@ function renderDeals() {
       prices.appendChild(compare);
     }
 
-    top.append(badgeRow, title, prices);
+    top.append(badgeRow, title);
+    if (storeBadge) top.append(storeBadge);
+    top.append(prices);
 
     const link = document.createElement("a");
     link.className = "btn btn-deal btn-full";
@@ -348,19 +360,33 @@ function renderProducts() {
     const meta = document.createElement("div");
     meta.className = "product-meta";
 
+    const isSearch = Boolean(product.search_query && !product.url);
+    const modePill = document.createElement("span");
+    modePill.className = `mode-pill ${isSearch ? "mode-pill-search" : "mode-pill-url"}`;
+    modePill.textContent = isSearch ? "Hakusanahaku" : "Suora linkki";
+
     const targetPill = document.createElement("span");
     targetPill.className = "target-pill";
     targetPill.textContent = formatProductTargets(product);
 
-    const link = document.createElement("a");
-    link.className = "product-link";
-    link.href = product.url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.textContent = getDomain(product.url);
-    link.title = product.url;
+    meta.append(modePill, targetPill);
 
-    meta.append(targetPill, link);
+    if (isSearch) {
+      const querySpan = document.createElement("span");
+      querySpan.className = "search-query-text";
+      querySpan.textContent = `Haku: "${product.search_query}" (Suomeen toimittavat kaupat)`;
+      meta.append(querySpan);
+    } else if (product.url) {
+      const link = document.createElement("a");
+      link.className = "product-link";
+      link.href = product.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = getDomain(product.url);
+      link.title = product.url;
+      meta.append(link);
+    }
+
     info.append(title, meta);
 
     const actions = document.createElement("div");
@@ -417,6 +443,20 @@ async function refreshAll({ silent = false } = {}) {
   }
 }
 
+function updateTrackingInput(radioName, labelEl, inputEl) {
+  const checked = document.querySelector(`input[name="${radioName}"]:checked`);
+  const mode = checked ? checked.value : "url";
+  if (mode === "search") {
+    labelEl.textContent = "Hakusana (tuotteen nimi / malli)";
+    inputEl.type = "text";
+    inputEl.placeholder = "esim. Diesel D-Vider";
+  } else {
+    labelEl.textContent = "Tuotesivun URL-osoite";
+    inputEl.type = "url";
+    inputEl.placeholder = "https://...";
+  }
+}
+
 function updateConditionInput(radioName, labelEl, inputEl) {
   const checked = document.querySelector(`input[name="${radioName}"]:checked`);
   const mode = checked ? checked.value : "discount";
@@ -435,18 +475,30 @@ function updateConditionInput(radioName, labelEl, inputEl) {
   }
 }
 
-function buildProductObject(name, url, conditionType, rawValue) {
+function buildProductObject(name, trackingMode, targetValue, conditionType, rawValue) {
   const value = Number(rawValue);
   if (!name.trim()) {
     throw new Error("Syötä tuotteen nimi.");
   }
-  try {
-    const parsed = new URL(url.trim());
-    if (!["http:", "https:"].includes(parsed.protocol)) {
-      throw new Error();
+
+  const trimmedTarget = targetValue.trim();
+  const product = { name: name.trim() };
+
+  if (trackingMode === "search") {
+    if (trimmedTarget.length < 2) {
+      throw new Error("Syötä hakusana (vähintään 2 merkkiä).");
     }
-  } catch {
-    throw new Error("Syötä kelvollinen URL-osoite (https://...).");
+    product.search_query = trimmedTarget;
+  } else {
+    try {
+      const parsed = new URL(trimmedTarget);
+      if (!["http:", "https:"].includes(parsed.protocol)) {
+        throw new Error();
+      }
+    } catch {
+      throw new Error("Syötä kelvollinen URL-osoite (https://...).");
+    }
+    product.url = trimmedTarget;
   }
 
   if (!Number.isFinite(value) || value <= 0) {
@@ -457,18 +509,12 @@ function buildProductObject(name, url, conditionType, rawValue) {
     if (value >= 100) {
       throw new Error("Alennusprosentin tulee olla välillä 1–99 %.");
     }
-    return {
-      name: name.trim(),
-      url: url.trim(),
-      target_discount_percent: Math.round(value * 10) / 10,
-    };
+    product.target_discount_percent = Math.round(value * 10) / 10;
+  } else {
+    product.target_price = Math.round(value * 100) / 100;
   }
 
-  return {
-    name: name.trim(),
-    url: url.trim(),
-    target_price: Math.round(value * 100) / 100,
-  };
+  return product;
 }
 
 async function handleAddProduct(event) {
@@ -479,13 +525,15 @@ async function handleAddProduct(event) {
     return;
   }
 
-  const mode = document.querySelector('input[name="add-condition-type"]:checked')?.value || "discount";
+  const trackingMode = document.querySelector('input[name="add-tracking-mode"]:checked')?.value || "url";
+  const conditionMode = document.querySelector('input[name="add-condition-type"]:checked')?.value || "discount";
   let newProduct;
   try {
     newProduct = buildProductObject(
       els.addName.value,
-      els.addUrl.value,
-      mode,
+      trackingMode,
+      els.addTargetInput.value,
+      conditionMode,
       els.addConditionValue.value
     );
   } catch (err) {
@@ -498,6 +546,7 @@ async function handleAddProduct(event) {
     const nextProducts = [...state.products, newProduct];
     await saveProductsToGitHub(nextProducts, `feat: lisää tuote ${newProduct.name}`);
     els.addForm.reset();
+    updateTrackingInput("add-tracking-mode", els.addTargetLabel, els.addTargetInput);
     updateConditionInput("add-condition-type", els.addConditionLabel, els.addConditionValue);
     renderProducts();
     showToast("Tuote lisätty ja tallennettu GitHubiin.", "success");
@@ -514,7 +563,13 @@ function openEditModal(index) {
 
   els.editIndex.value = String(index);
   els.editName.value = product.name || "";
-  els.editUrl.value = product.url || "";
+
+  const isSearch = Boolean(product.search_query && !product.url);
+  const trackingVal = isSearch ? "search" : "url";
+  const trackingRadio = document.querySelector(`input[name="edit-tracking-mode"][value="${trackingVal}"]`);
+  if (trackingRadio) trackingRadio.checked = true;
+  updateTrackingInput("edit-tracking-mode", els.editTargetLabel, els.editTargetInput);
+  els.editTargetInput.value = isSearch ? product.search_query : (product.url || "");
 
   const isPrice = product.target_price != null && product.target_discount_percent == null;
   const radioVal = isPrice ? "price" : "discount";
@@ -536,13 +591,15 @@ async function handleEditProduct(event) {
     return;
   }
 
-  const mode = document.querySelector('input[name="edit-condition-type"]:checked')?.value || "discount";
+  const trackingMode = document.querySelector('input[name="edit-tracking-mode"]:checked')?.value || "url";
+  const conditionMode = document.querySelector('input[name="edit-condition-type"]:checked')?.value || "discount";
   let updated;
   try {
     updated = buildProductObject(
       els.editName.value,
-      els.editUrl.value,
-      mode,
+      trackingMode,
+      els.editTargetInput.value,
+      conditionMode,
       els.editConditionValue.value
     );
   } catch (err) {
@@ -630,6 +687,18 @@ function bindEvents() {
     showToast("GitHub-avain poistettu selaimesta.", "info");
   });
 
+  document.querySelectorAll('input[name="add-tracking-mode"]').forEach((radio) => {
+    radio.addEventListener("change", () =>
+      updateTrackingInput("add-tracking-mode", els.addTargetLabel, els.addTargetInput)
+    );
+  });
+
+  document.querySelectorAll('input[name="edit-tracking-mode"]').forEach((radio) => {
+    radio.addEventListener("change", () =>
+      updateTrackingInput("edit-tracking-mode", els.editTargetLabel, els.editTargetInput)
+    );
+  });
+
   document.querySelectorAll('input[name="add-condition-type"]').forEach((radio) => {
     radio.addEventListener("change", () =>
       updateConditionInput("add-condition-type", els.addConditionLabel, els.addConditionValue)
@@ -648,5 +717,6 @@ function bindEvents() {
 
 bindEvents();
 updateAuthUI();
+updateTrackingInput("add-tracking-mode", els.addTargetLabel, els.addTargetInput);
 updateConditionInput("add-condition-type", els.addConditionLabel, els.addConditionValue);
 refreshAll({ silent: true });
