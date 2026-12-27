@@ -1,0 +1,10 @@
+# Ympäristömuuttujat ja salaisuudet
+.env
+
+# Python-ympäristö ja välimuistit
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.log
