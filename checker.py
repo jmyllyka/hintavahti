@@ -5,9 +5,11 @@ import re
 import smtplib
 import sys
 from dataclasses import dataclass
+from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 from dotenv import load_dotenv
@@ -16,6 +18,7 @@ from playwright.sync_api import Page, sync_playwright
 BASE_DIR = Path(__file__).resolve().parent
 PRODUCTS_FILE = BASE_DIR / "products.json"
 STATE_FILE = BASE_DIR / "state.json"
+DEALS_FILE = BASE_DIR / "deals.json"
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -580,12 +583,36 @@ def evaluate_condition(
     return price_met or discount_met
 
 
+def current_timestamp_iso() -> str:
+    """Palauttaa nykyisen ajan ISO-8601-muodossa Suomen aikavyöhykkeessä."""
+    try:
+        return datetime.now(ZoneInfo("Europe/Helsinki")).isoformat(timespec="seconds")
+    except ZoneInfoNotFoundError:
+        return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
 def run(dry_run: bool = False) -> int:
     load_dotenv(BASE_DIR / ".env")
 
     products = load_json_file(PRODUCTS_FILE, [])
-    if not isinstance(products, list) or not products:
+    if not isinstance(products, list):
+        products = []
+
+    existing_deals = load_json_file(DEALS_FILE, [])
+    if not isinstance(existing_deals, list):
+        existing_deals = []
+    original_deals = json.dumps(existing_deals, sort_keys=True, ensure_ascii=False)
+    existing_deals_by_url = {
+        str(d.get("url", "")).strip(): d
+        for d in existing_deals
+        if isinstance(d, dict) and d.get("url")
+    }
+
+    if not products:
         print("products.json on tyhjä tai puuttuu.")
+        if not dry_run and existing_deals:
+            save_json_file(DEALS_FILE, [])
+            print("deals.json tyhjennetty.")
         return 0
 
     state = load_json_file(STATE_FILE, {})
@@ -593,6 +620,7 @@ def run(dry_run: bool = False) -> int:
         state = {}
 
     original_state = json.dumps(state, sort_keys=True, ensure_ascii=False)
+    new_deals: list[dict[str, Any]] = []
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
@@ -631,6 +659,8 @@ def run(dry_run: bool = False) -> int:
                 price_info = fetch_product_price(page, url)
             except Exception as exc:
                 print(f"  [VAROITUS] Sivun luku epäonnistui: {exc} – jatketaan seuraavaan tuotteeseen.")
+                if url in existing_deals_by_url:
+                    new_deals.append(existing_deals_by_url[url])
                 continue
             finally:
                 page.close()
@@ -643,6 +673,8 @@ def run(dry_run: bool = False) -> int:
                 )
                 if price_info.body_snippet:
                     print(f"  [VAROITUS] Sivun tekstiä: {price_info.body_snippet}")
+                if url in existing_deals_by_url:
+                    new_deals.append(existing_deals_by_url[url])
                 continue
 
             discount_percent = calculate_discount_percent(
@@ -676,6 +708,24 @@ def run(dry_run: bool = False) -> int:
             )
 
             if condition_met:
+                new_deals.append(
+                    {
+                        "name": name,
+                        "url": url,
+                        "current_price": round(price_info.current_price, 2),
+                        "compare_price": (
+                            round(price_info.compare_price, 2)
+                            if price_info.compare_price is not None
+                            else None
+                        ),
+                        "discount_percent": (
+                            round(discount_percent, 1)
+                            if discount_percent is not None
+                            else None
+                        ),
+                        "checked_at": current_timestamp_iso(),
+                    }
+                )
                 should_notify = (
                     prev_alerted_price is None
                     or price_info.current_price < prev_alerted_price - 1e-6
@@ -715,6 +765,13 @@ def run(dry_run: bool = False) -> int:
             print("\nstate.json päivitetty.")
         else:
             print("\nstate.json ei muuttunut.")
+
+        updated_deals = json.dumps(new_deals, sort_keys=True, ensure_ascii=False)
+        if updated_deals != original_deals:
+            save_json_file(DEALS_FILE, new_deals)
+            print(f"deals.json päivitetty ({len(new_deals)} tarjousta).")
+        else:
+            print("deals.json ei muuttunut.")
 
     # Palautetaan aina 0 yksittäisten tuotteiden lukuvirheidenkin jälkeen,
     # jotta state.json tallentuu ja GitHub Actions -ajo pysyy vihreänä.

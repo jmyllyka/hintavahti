@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hintavahti – Kosmetiikan tarjous- ja hintaseuranta</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="page-bg" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">HV</div>
+        <div>
+          <h1>Hintavahti</h1>
+          <p class="brand-sub">Kosmetiikan hintaseuranta &amp; tarjouslista</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="auth-status-pill" class="status-pill status-disconnected">
+          <span class="status-dot"></span>
+          <span id="auth-status-text">Ei GitHub-avainta</span>
+        </span>
+        <button type="button" id="refresh-btn" class="btn btn-secondary" title="Hae uusimmat tiedot GitHubista">
+          Päivitä
+        </button>
+        <button type="button" id="open-settings-btn" class="btn btn-primary">
+          Asetukset / GitHub-avain
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- Ilmoitus jos GitHub Token puuttuu -->
+    <section id="auth-banner" class="auth-banner hidden" aria-live="polite">
+      <div class="auth-banner-text">
+        <h2>Kirjaudu GitHub-avaimella</h2>
+        <p>
+          Koska <strong>jmyllyka/hintavahti</strong> on yksityinen repositorio, tarvitset GitHub Personal Access Tokenin
+          tarjousten lukemiseen ja tuotteiden muokkaamiseen. Avain tallennetaan vain omaan selaimeesi (<code>localStorage</code>).
+        </p>
+      </div>
+      <button type="button" id="banner-login-btn" class="btn btn-primary">
+        Syötä GitHub-avain
+      </button>
+    </section>
+
+    <!-- Yläosa: Löydetyt tarjoukset -->
+    <section id="deals-section" class="section-card">
+      <div class="section-header">
+        <div>
+          <span class="section-kicker">Aktiiviset löydöt</span>
+          <h2>Löydetyt tarjoukset</h2>
+        </div>
+        <span id="deals-count-badge" class="count-badge">0 tarjousta</span>
+      </div>
+
+      <div id="deals-container" class="deals-grid">
+        <div class="empty-state">Ladataan tarjouksia...</div>
+      </div>
+    </section>
+
+    <!-- Alaosa: Seurattavien tuotteiden hallinta -->
+    <section id="products-section" class="section-card">
+      <div class="section-header">
+        <div>
+          <span class="section-kicker">Tuotelistaus</span>
+          <h2>Seurattavat tuotteet</h2>
+        </div>
+        <span id="products-count-badge" class="count-badge">0 tuotetta</span>
+      </div>
+
+      <!-- Uuden tuotteen lisäyslomake -->
+      <form id="add-product-form" class="product-form" novalidate>
+        <h3 class="form-title">Lisää uusi tuote seurantaan</h3>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="add-name">Tuotteen nimi</label>
+            <input
+              type="text"
+              id="add-name"
+              name="name"
+              placeholder="esim. Biotherm Aquapower Gel 75ml (Lyko)"
+              required
+            >
+          </div>
+
+          <div class="field">
+            <label for="add-url">Tuotesivun URL-osoite</label>
+            <input
+              type="url"
+              id="add-url"
+              name="url"
+              placeholder="https://..."
+              required
+            >
+          </div>
+        </div>
+
+        <div class="form-condition-row">
+          <div class="field">
+            <span class="field-label">Hälytysehto</span>
+            <div class="segmented" role="radiogroup" aria-label="Hälytysehto">
+              <label class="segmented-option">
+                <input type="radio" name="add-condition-type" value="discount" checked>
+                <span>Alennusprosentti (%)</span>
+              </label>
+              <label class="segmented-option">
+                <input type="radio" name="add-condition-type" value="price">
+                <span>Tavoitehinta (€)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="field field-value">
+            <label for="add-condition-value" id="add-condition-label">Vaadittu alennus (%)</label>
+            <input
+              type="number"
+              id="add-condition-value"
+              name="value"
+              min="1"
+              max="99"
+              step="0.5"
+              placeholder="40"
+              required
+            >
+          </div>
+
+          <div class="form-submit-wrap">
+            <button type="submit" id="add-submit-btn" class="btn btn-primary btn-full">
+              + Lisää tuote
+            </button>
+          </div>
+        </div>
+      </form>
+
+      <!-- Tuotelista -->
+      <div id="products-container" class="products-list">
+        <div class="empty-state">Ladataan tuotteita...</div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer container">
+    <p>Hintavahti · Päivittyy automaattisesti GitHub Actionsilla kerran tunnissa</p>
+  </footer>
+
+  <!-- Asetukset / GitHub-avain -modaali -->
+  <dialog id="settings-modal" class="modal" aria-labelledby="settings-modal-title">
+    <form id="settings-form" class="modal-card">
+      <div class="modal-header">
+        <h2 id="settings-modal-title">GitHub-asetukset</h2>
+        <button type="button" class="icon-close" data-close-modal="settings-modal" aria-label="Sulje">&times;</button>
+      </div>
+
+      <p class="modal-desc">
+        Syötä GitHub Personal Access Token, jolla on <strong>Contents: Read and write</strong> -oikeus tähän repositorioon.
+        Avain tallennetaan selaimesi <code>localStorage</code>-muistiin.
+      </p>
+
+      <div class="field">
+        <label for="gh-token">GitHub Personal Access Token</label>
+        <input
+          type="password"
+          id="gh-token"
+          placeholder="github_pat_... tai ghp_..."
+          autocomplete="off"
+        >
+      </div>
+
+      <div class="form-grid">
+        <div class="field">
+          <label for="gh-owner">Omistaja (owner)</label>
+          <input type="text" id="gh-owner" required>
+        </div>
+        <div class="field">
+          <label for="gh-repo">Repositorio</label>
+          <input type="text" id="gh-repo" required>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="gh-branch">Haara (branch)</label>
+        <input type="text" id="gh-branch" required>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" id="clear-token-btn" class="btn btn-danger-ghost">Poista avain</button>
+        <div class="modal-actions-right">
+          <button type="button" class="btn btn-secondary" data-close-modal="settings-modal">Peruuta</button>
+          <button type="submit" class="btn btn-primary">Tallenna ja lataa</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Tuotteen muokkausmodaali -->
+  <dialog id="edit-modal" class="modal" aria-labelledby="edit-modal-title">
+    <form id="edit-product-form" class="modal-card">
+      <div class="modal-header">
+        <h2 id="edit-modal-title">Muokkaa tuotetta</h2>
+        <button type="button" class="icon-close" data-close-modal="edit-modal" aria-label="Sulje">&times;</button>
+      </div>
+
+      <input type="hidden" id="edit-index">
+
+      <div class="field">
+        <label for="edit-name">Tuotteen nimi</label>
+        <input type="text" id="edit-name" required>
+      </div>
+
+      <div class="field">
+        <label for="edit-url">Tuotesivun URL-osoite</label>
+        <input type="url" id="edit-url" required>
+      </div>
+
+      <div class="field">
+        <span class="field-label">Hälytysehto</span>
+        <div class="segmented" role="radiogroup" aria-label="Muokattava hälytysehto">
+          <label class="segmented-option">
+            <input type="radio" name="edit-condition-type" value="discount">
+            <span>Alennusprosentti (%)</span>
+          </label>
+          <label class="segmented-option">
+            <input type="radio" name="edit-condition-type" value="price">
+            <span>Tavoitehinta (€)</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="edit-condition-value" id="edit-condition-label">Vaadittu alennus (%)</label>
+        <input type="number" id="edit-condition-value" min="0.01" step="0.01" required>
+      </div>
+
+      <div class="modal-actions">
+        <span></span>
+        <div class="modal-actions-right">
+          <button type="button" class="btn btn-secondary" data-close-modal="edit-modal">Peruuta</button>
+          <button type="submit" id="edit-submit-btn" class="btn btn-primary">Tallenna muutokset</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

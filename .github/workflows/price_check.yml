@@ -41,15 +41,15 @@ jobs:
           EMAIL_RECEIVER: ${{ secrets.EMAIL_RECEIVER }}
         run: python checker.py
 
-      - name: Tallenna päivittynyt state.json repositorioon
+      - name: Tallenna päivittyneet tilatiedostot repositorioon
         run: |
-          if [ -n "$(git status --porcelain state.json)" ]; then
+          if [ -n "$(git status --porcelain state.json deals.json)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add state.json
-            git commit -m "chore: päivitä state.json"
+            git add state.json deals.json
+            git commit -m "chore: päivitä state.json ja deals.json"
             git pull --rebase
             git push
           else
-            echo "Ei muutoksia state.json-tiedostossa."
+            echo "Ei muutoksia state.json- tai deals.json-tiedostoissa."
           fi
