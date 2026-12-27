@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
   <div class="page-bg" aria-hidden="true"></div>
@@ -90,7 +90,7 @@
             </label>
             <label class="segmented-option">
               <input type="radio" name="add-tracking-mode" value="search">
-              <span>Hae kaikista Suomeen toimittavista kaupoista (Tuotteen nimi / malli)</span>
+              <span>Hakusana (etsii Suomeen toimittavista kaupoista)</span>
             </label>
           </div>
         </div>
@@ -107,14 +107,24 @@
             >
           </div>
 
-          <div class="field">
-            <label for="add-target-input" id="add-target-label">Tuotesivun URL-osoite</label>
+          <div class="field" id="add-url-field">
+            <label for="add-url">Tuotesivun URL-osoite</label>
             <input
               type="url"
-              id="add-target-input"
-              name="target"
+              id="add-url"
+              name="url"
               placeholder="https://..."
-              required
+            >
+          </div>
+
+          <div class="field hidden" id="add-search-field">
+            <label for="add-search">Hakusana (tuotteen nimi ja malli/koko)</label>
+            <input
+              type="text"
+              id="add-search"
+              name="search_query"
+              placeholder="esim. Diesel D-Vider 32/32"
+              disabled
             >
           </div>
         </div>
@@ -218,7 +228,7 @@
 
   <!-- Tuotteen muokkausmodaali -->
   <dialog id="edit-modal" class="modal" aria-labelledby="edit-modal-title">
-    <form id="edit-product-form" class="modal-card">
+    <form id="edit-product-form" class="modal-card" novalidate>
       <div class="modal-header">
         <h2 id="edit-modal-title">Muokkaa tuotetta</h2>
         <button type="button" class="icon-close" data-close-modal="edit-modal" aria-label="Sulje">&times;</button>
@@ -235,7 +245,7 @@
           </label>
           <label class="segmented-option">
             <input type="radio" name="edit-tracking-mode" value="search">
-            <span>Hae Suomeen toimittavista kaupoista</span>
+            <span>Hakusana (etsii Suomeen toimittavista kaupoista)</span>
           </label>
         </div>
       </div>
@@ -245,9 +255,14 @@
         <input type="text" id="edit-name" required>
       </div>
 
-      <div class="field">
-        <label for="edit-target-input" id="edit-target-label">Tuotesivun URL-osoite</label>
-        <input type="url" id="edit-target-input" required>
+      <div class="field" id="edit-url-field">
+        <label for="edit-url">Tuotesivun URL-osoite</label>
+        <input type="url" id="edit-url" placeholder="https://...">
+      </div>
+
+      <div class="field hidden" id="edit-search-field">
+        <label for="edit-search">Hakusana (tuotteen nimi ja malli/koko)</label>
+        <input type="text" id="edit-search" placeholder="esim. Diesel D-Vider 32/32" disabled>
       </div>
 
       <div class="field">
@@ -281,6 +296,6 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>

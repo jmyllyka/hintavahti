@@ -35,8 +35,10 @@ const els = {
   clearTokenBtn: document.getElementById("clear-token-btn"),
   addForm: document.getElementById("add-product-form"),
   addName: document.getElementById("add-name"),
-  addTargetLabel: document.getElementById("add-target-label"),
-  addTargetInput: document.getElementById("add-target-input"),
+  addUrlField: document.getElementById("add-url-field"),
+  addUrl: document.getElementById("add-url"),
+  addSearchField: document.getElementById("add-search-field"),
+  addSearch: document.getElementById("add-search"),
   addConditionLabel: document.getElementById("add-condition-label"),
   addConditionValue: document.getElementById("add-condition-value"),
   addSubmitBtn: document.getElementById("add-submit-btn"),
@@ -44,8 +46,10 @@ const els = {
   editForm: document.getElementById("edit-product-form"),
   editIndex: document.getElementById("edit-index"),
   editName: document.getElementById("edit-name"),
-  editTargetLabel: document.getElementById("edit-target-label"),
-  editTargetInput: document.getElementById("edit-target-input"),
+  editUrlField: document.getElementById("edit-url-field"),
+  editUrl: document.getElementById("edit-url"),
+  editSearchField: document.getElementById("edit-search-field"),
+  editSearch: document.getElementById("edit-search"),
   editConditionLabel: document.getElementById("edit-condition-label"),
   editConditionValue: document.getElementById("edit-condition-value"),
   editSubmitBtn: document.getElementById("edit-submit-btn"),
@@ -443,17 +447,23 @@ async function refreshAll({ silent = false } = {}) {
   }
 }
 
-function updateTrackingInput(radioName, labelEl, inputEl) {
+function updateTrackingFields(radioName, urlFieldEl, urlInputEl, searchFieldEl, searchInputEl, nameInputEl) {
   const checked = document.querySelector(`input[name="${radioName}"]:checked`);
   const mode = checked ? checked.value : "url";
-  if (mode === "search") {
-    labelEl.textContent = "Hakusana (tuotteen nimi / malli)";
-    inputEl.type = "text";
-    inputEl.placeholder = "esim. Diesel D-Vider";
-  } else {
-    labelEl.textContent = "Tuotesivun URL-osoite";
-    inputEl.type = "url";
-    inputEl.placeholder = "https://...";
+  const isSearch = mode === "search";
+
+  urlFieldEl.classList.toggle("hidden", isSearch);
+  urlInputEl.disabled = isSearch;
+  urlInputEl.required = !isSearch;
+
+  searchFieldEl.classList.toggle("hidden", !isSearch);
+  searchInputEl.disabled = !isSearch;
+  searchInputEl.required = false; // Jos tyhjä, käytetään Tuotteen nimi -kenttää
+
+  if (nameInputEl) {
+    nameInputEl.placeholder = isSearch
+      ? "esim. Diesel D-Vider farkut"
+      : "esim. Biotherm Aquapower Gel 75ml (Lyko)";
   }
 }
 
@@ -475,30 +485,32 @@ function updateConditionInput(radioName, labelEl, inputEl) {
   }
 }
 
-function buildProductObject(name, trackingMode, targetValue, conditionType, rawValue) {
+function buildProductObject(name, trackingMode, urlValue, searchValue, conditionType, rawValue) {
   const value = Number(rawValue);
-  if (!name.trim()) {
+  const trimmedName = name.trim();
+  if (!trimmedName) {
     throw new Error("Syötä tuotteen nimi.");
   }
 
-  const trimmedTarget = targetValue.trim();
-  const product = { name: name.trim() };
+  const product = { name: trimmedName };
 
   if (trackingMode === "search") {
-    if (trimmedTarget.length < 2) {
+    const query = searchValue.trim() || trimmedName;
+    if (query.length < 2) {
       throw new Error("Syötä hakusana (vähintään 2 merkkiä).");
     }
-    product.search_query = trimmedTarget;
+    product.search_query = query;
   } else {
+    const trimmedUrl = urlValue.trim();
     try {
-      const parsed = new URL(trimmedTarget);
+      const parsed = new URL(trimmedUrl);
       if (!["http:", "https:"].includes(parsed.protocol)) {
         throw new Error();
       }
     } catch {
       throw new Error("Syötä kelvollinen URL-osoite (https://...).");
     }
-    product.url = trimmedTarget;
+    product.url = trimmedUrl;
   }
 
   if (!Number.isFinite(value) || value <= 0) {
@@ -532,7 +544,8 @@ async function handleAddProduct(event) {
     newProduct = buildProductObject(
       els.addName.value,
       trackingMode,
-      els.addTargetInput.value,
+      els.addUrl.value,
+      els.addSearch.value,
       conditionMode,
       els.addConditionValue.value
     );
@@ -546,7 +559,7 @@ async function handleAddProduct(event) {
     const nextProducts = [...state.products, newProduct];
     await saveProductsToGitHub(nextProducts, `feat: lisää tuote ${newProduct.name}`);
     els.addForm.reset();
-    updateTrackingInput("add-tracking-mode", els.addTargetLabel, els.addTargetInput);
+    updateTrackingFields("add-tracking-mode", els.addUrlField, els.addUrl, els.addSearchField, els.addSearch, els.addName);
     updateConditionInput("add-condition-type", els.addConditionLabel, els.addConditionValue);
     renderProducts();
     showToast("Tuote lisätty ja tallennettu GitHubiin.", "success");
@@ -568,8 +581,9 @@ function openEditModal(index) {
   const trackingVal = isSearch ? "search" : "url";
   const trackingRadio = document.querySelector(`input[name="edit-tracking-mode"][value="${trackingVal}"]`);
   if (trackingRadio) trackingRadio.checked = true;
-  updateTrackingInput("edit-tracking-mode", els.editTargetLabel, els.editTargetInput);
-  els.editTargetInput.value = isSearch ? product.search_query : (product.url || "");
+  updateTrackingFields("edit-tracking-mode", els.editUrlField, els.editUrl, els.editSearchField, els.editSearch, els.editName);
+  els.editUrl.value = product.url || "";
+  els.editSearch.value = product.search_query || "";
 
   const isPrice = product.target_price != null && product.target_discount_percent == null;
   const radioVal = isPrice ? "price" : "discount";
@@ -598,7 +612,8 @@ async function handleEditProduct(event) {
     updated = buildProductObject(
       els.editName.value,
       trackingMode,
-      els.editTargetInput.value,
+      els.editUrl.value,
+      els.editSearch.value,
       conditionMode,
       els.editConditionValue.value
     );
@@ -689,13 +704,13 @@ function bindEvents() {
 
   document.querySelectorAll('input[name="add-tracking-mode"]').forEach((radio) => {
     radio.addEventListener("change", () =>
-      updateTrackingInput("add-tracking-mode", els.addTargetLabel, els.addTargetInput)
+      updateTrackingFields("add-tracking-mode", els.addUrlField, els.addUrl, els.addSearchField, els.addSearch, els.addName)
     );
   });
 
   document.querySelectorAll('input[name="edit-tracking-mode"]').forEach((radio) => {
     radio.addEventListener("change", () =>
-      updateTrackingInput("edit-tracking-mode", els.editTargetLabel, els.editTargetInput)
+      updateTrackingFields("edit-tracking-mode", els.editUrlField, els.editUrl, els.editSearchField, els.editSearch, els.editName)
     );
   });
 
@@ -717,6 +732,6 @@ function bindEvents() {
 
 bindEvents();
 updateAuthUI();
-updateTrackingInput("add-tracking-mode", els.addTargetLabel, els.addTargetInput);
+updateTrackingFields("add-tracking-mode", els.addUrlField, els.addUrl, els.addSearchField, els.addSearch, els.addName);
 updateConditionInput("add-condition-type", els.addConditionLabel, els.addConditionValue);
 refreshAll({ silent: true });
