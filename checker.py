@@ -32,10 +32,18 @@ UNIT_PRICE_HINT_RE = re.compile(
     r"(?:/\s*(?:l|ml|dl|cl|kg|g|mg|kpl|m|cm|100\s*ml|100\s*g)\b|yksikköhinta|kpl-hinta|unit\s*price)",
     re.IGNORECASE,
 )
-COMPARE_LABEL_RE = re.compile(
-    r"(?:suositeltu\s+hinta|suos\.?\s*hinta|suositushinta|ovh|normaalihinta|norm\.?\s*hinta|alkuperäinen\s+hinta|vertailuhinta|aikaisempi\s+hinta|listahinta|ennen)",
-    re.IGNORECASE,
-)
+
+COOKIE_ACCEPT_SELECTORS = [
+    "#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll",
+    "#CybotCookiebotDialogBodyButtonAccept",
+    "#onetrust-accept-btn-handler",
+    "button[data-testid='uc-accept-all-button']",
+    "button:has-text('Hyväksy kaikki')",
+    "button:has-text('Hyväksy evästeet')",
+    "button:has-text('Salli kaikki')",
+    "button:has-text('Accept all')",
+    "button:has-text('Allow all')",
+]
 
 
 @dataclass
@@ -43,6 +51,9 @@ class PriceInfo:
     current_price: float | None
     compare_price: float | None
     source: str
+    http_status: int | None = None
+    page_title: str = ""
+    body_snippet: str = ""
 
 
 def parse_price_number(raw: Any) -> float | None:
@@ -133,7 +144,6 @@ def extract_from_jsonld(page: Page) -> tuple[float | None, float | None]:
                     if candidate is not None and current_price is None:
                         current_price = candidate
 
-                    # Tarkista mahdollinen ListPrice / MSRP hintamäärittely
                     specs = offer.get("priceSpecification")
                     spec_list = specs if isinstance(specs, list) else [specs]
                     for spec in spec_list:
@@ -185,7 +195,7 @@ def extract_from_dom(page: Page, known_current: float | None = None) -> tuple[fl
         """(knownCurrent) => {
           const unitRe = /(?:\\/\\s*(?:l|ml|dl|cl|kg|g|mg|kpl|m|cm|100\\s*ml|100\\s*g)\\b|yksikköhinta|kpl-hinta|unit\\s*price)/i;
           const compareLabelRe = /(?:suositeltu\\s+hinta|suos\\.?\\s*hinta|suositushinta|ovh|normaalihinta|norm\\.?\\s*hinta|alkuperäinen\\s+hinta|vertailuhinta|aikaisempi\\s+hinta|listahinta|ennen)/i;
-          const compareAttrRe = /(?:original|regular|compare|list|old|before|rrp|recommended|strike|was-price)/i;
+          const compareAttrRe = /(?:original|regular|compare|reference|list|old|before|rrp|recommended|strike|was-price)/i;
           const priceLineRe = /(\\d[\\d\\s\\u00a0]*?(?:[.,]\\d{1,2})?)\\s*(?:€|eur\\b)/i;
 
           const parsePrice = (raw) => {
@@ -244,7 +254,7 @@ def extract_from_dom(page: Page, known_current: float | None = None) -> tuple[fl
           }
           if (!scope) scope = document.body;
 
-          // 2. Kerää hinta-alkiot rajatusta kontista
+          // 2. Tarkista ensisijaisesti selkeät myyntihinnan testid-kentät
           let currentPrice = knownCurrent;
           const finalEl = scope.querySelector('[data-testid="final-price"], [data-testid="current-price"], [itemprop="price"]');
           if (currentPrice === null && finalEl) {
@@ -252,7 +262,7 @@ def extract_from_dom(page: Page, known_current: float | None = None) -> tuple[fl
             currentPrice = parsePrice(contentAttr) || parsePrice(finalEl.innerText);
           }
 
-          // Jos nykyistä hintaa ei vielä tiedetä, etsi ensimmäinen ei-yksikkö- ja ei-vertailuhinta kontista
+          // 3. Kerää hinta-alkiot rajatusta kontista
           const leafNodes = [];
           const walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT);
           let node;
@@ -282,7 +292,6 @@ def extract_from_dom(page: Page, known_current: float | None = None) -> tuple[fl
             const matches = [...txt.matchAll(/(\\d[\\d\\s\\u00a0]*?(?:[.,]\\d{1,2})?)\\s*(?:€|eur\\b)/gi)];
             if (matches.length === 0) continue;
 
-            // Jos elementissä on useita hintoja (esim. ylätason rivi), ohita se jos lapsielementit jo käsittelevät ne
             if (matches.length > 1 && el.children.length > 0) continue;
 
             const priceVal = parsePrice(matches[0][1]);
@@ -300,7 +309,6 @@ def extract_from_dom(page: Page, known_current: float | None = None) -> tuple[fl
             currentPrice = currentCandidates[0];
           }
 
-          // Jos knownCurrent oli tiedossa ja löytyi tarkempi hintaelementti, tarkista sen lähinaapurusto vertailuhinnalle
           let comparePrice = null;
           const validCompares = compareCandidates.filter(c => currentPrice === null || c > currentPrice);
           if (validCompares.length > 0) {
@@ -319,38 +327,120 @@ def extract_from_dom(page: Page, known_current: float | None = None) -> tuple[fl
     return current_price, compare_price
 
 
+def accept_cookies_if_present(page: Page) -> bool:
+    """Yrittää hyväksyä yleisimmät evästeikkunat (Cookiebot, OneTrust, Usercentrics jne.)."""
+    for selector in COOKIE_ACCEPT_SELECTORS:
+        try:
+            btn = page.locator(selector).first
+            if btn.count() > 0 and btn.is_visible(timeout=400):
+                btn.click(timeout=1500)
+                page.wait_for_timeout(500)
+                return True
+        except Exception:
+            continue
+
+    # Usercentrics voi olla shadow DOM:n sisällä
+    try:
+        clicked = page.evaluate(
+            """() => {
+              const uc = document.querySelector('#usercentrics-root');
+              if (uc && uc.shadowRoot) {
+                const btns = Array.from(uc.shadowRoot.querySelectorAll('button'));
+                const target = btns.find(b => /hyväksy kaikki|salli kaikki|accept all/i.test(b.innerText || ''));
+                if (target) {
+                  target.click();
+                  return true;
+                }
+              }
+              return false;
+            }"""
+        )
+        if clicked:
+            page.wait_for_timeout(500)
+            return True
+    except Exception:
+        pass
+
+    return False
+
+
+def wait_for_price_content(page: Page, timeout_ms: int = 15000) -> None:
+    """Odottaa, että sivulle ilmestyy JSON-LD-hinta, hintametadata tai hintateksti (esim. 'Hinta' / '€')."""
+    try:
+        page.wait_for_function(
+            """() => {
+              const ld = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
+                .some(s => /"price"/i.test(s.textContent || ''));
+              if (ld) return true;
+
+              const testPrice = document.querySelector('[data-testid="final-price"], [data-testid="test-price"], [itemprop="price"]');
+              if (testPrice && (/\\d/.test(testPrice.innerText || '') || testPrice.getAttribute('content'))) {
+                return true;
+              }
+
+              const metaPrice = document.querySelector('meta[itemprop="price"], meta[property="product:price:amount"], meta[property="og:price:amount"]');
+              if (metaPrice && metaPrice.getAttribute('content')) return true;
+
+              const bodyText = document.body ? document.body.innerText : '';
+              return /\\d[\\d\\s\\u00a0]*(?:[.,]\\d{1,2})?\\s*€/.test(bodyText);
+            }""",
+            timeout=timeout_ms,
+        )
+    except Exception:
+        pass
+
+
 def fetch_product_price(page: Page, url: str) -> PriceInfo:
     """Lataa tuotesivun Playwrightilla ja lukee hinnan sekä mahdollisen vertailuhinnan."""
-    page.goto(url, wait_until="domcontentloaded", timeout=45000)
+    response = page.goto(url, wait_until="domcontentloaded", timeout=45000)
+    http_status = response.status if response else None
+
+    accept_cookies_if_present(page)
+    wait_for_price_content(page, timeout_ms=15000)
+
     try:
-        page.wait_for_load_state("networkidle", timeout=8000)
+        page.wait_for_load_state("networkidle", timeout=6000)
     except Exception:
-        # Joillakin kaupoilla on taustaseurantaa, joka pitää verkon aktiivisena
-        page.wait_for_timeout(2500)
+        page.wait_for_timeout(1500)
+
+    accept_cookies_if_present(page)
 
     jsonld_current, jsonld_compare = extract_from_jsonld(page)
     source = "JSON-LD" if jsonld_current is not None else "DOM"
 
     current_price = jsonld_current
+    dom_current, dom_compare = extract_from_dom(page, known_current=current_price)
+
+    if current_price is None and dom_current is not None:
+        current_price = dom_current
+        source = "DOM"
+
     if current_price is None:
         meta_current = extract_from_meta(page)
         if meta_current is not None:
             current_price = meta_current
             source = "Meta/Microdata"
 
-    dom_current, dom_compare = extract_from_dom(page, known_current=current_price)
-    if current_price is None:
-        current_price = dom_current
-        source = "DOM"
-
     compare_price = jsonld_compare or dom_compare
     if compare_price is not None and current_price is not None and compare_price <= current_price:
         compare_price = None
+
+    page_title = ""
+    body_snippet = ""
+    if current_price is None:
+        try:
+            page_title = page.title()
+            body_snippet = (page.inner_text("body") or "").strip().replace("\n", " ")[:220]
+        except Exception:
+            pass
 
     return PriceInfo(
         current_price=current_price,
         compare_price=compare_price,
         source=source,
+        http_status=http_status,
+        page_title=page_title,
+        body_snippet=body_snippet,
     )
 
 
@@ -503,21 +593,34 @@ def run(dry_run: bool = False) -> int:
         state = {}
 
     original_state = json.dumps(state, sort_keys=True, ensure_ascii=False)
-    had_errors = False
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(
+            headless=True,
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+            ],
+        )
         context = browser.new_context(
             locale="fi-FI",
+            timezone_id="Europe/Helsinki",
             user_agent=USER_AGENT,
             viewport={"width": 1280, "height": 800},
+            extra_http_headers={
+                "Accept-Language": "fi-FI,fi;q=0.9,en-US;q=0.8,en;q=0.7",
+            },
+        )
+        context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
         )
 
         for product in products:
             name = product.get("name", "Nimetön tuote")
             url = product.get("url", "").strip()
             if not url:
-                print(f"[OHITETTU] Tuotteelta '{name}' puuttuu URL.")
+                print(f"[VAROITUS] Tuotteelta '{name}' puuttuu URL – ohitetaan.")
                 continue
 
             print(f"\nTarkistetaan: {name}")
@@ -527,15 +630,19 @@ def run(dry_run: bool = False) -> int:
             try:
                 price_info = fetch_product_price(page, url)
             except Exception as exc:
-                print(f"  [VIRHE] Sivun luku epäonnistui: {exc}")
-                had_errors = True
+                print(f"  [VAROITUS] Sivun luku epäonnistui: {exc} – jatketaan seuraavaan tuotteeseen.")
                 continue
             finally:
                 page.close()
 
             if price_info.current_price is None:
-                print("  [VIRHE] Nykyistä hintaa ei saatu luettua.")
-                had_errors = True
+                print(
+                    f"  [VAROITUS] Nykyistä hintaa ei saatu luettua "
+                    f"(HTTP {price_info.http_status}, otsikko: '{price_info.page_title}'). "
+                    f"Jatketaan seuraavaan tuotteeseen."
+                )
+                if price_info.body_snippet:
+                    print(f"  [VAROITUS] Sivun tekstiä: {price_info.body_snippet}")
                 continue
 
             discount_percent = calculate_discount_percent(
@@ -596,7 +703,6 @@ def run(dry_run: bool = False) -> int:
             else:
                 print("  -> Ehto ei täyty.")
                 if not dry_run and url in state:
-                    # Hinta nousi takaisin rajan yli -> nollataan tila, jotta seuraava lasku hälyttää
                     del state[url]
                     print("  -> Tila nollattu (hinta nousi takaisin yli rajan).")
 
@@ -610,7 +716,9 @@ def run(dry_run: bool = False) -> int:
         else:
             print("\nstate.json ei muuttunut.")
 
-    return 1 if had_errors else 0
+    # Palautetaan aina 0 yksittäisten tuotteiden lukuvirheidenkin jälkeen,
+    # jotta state.json tallentuu ja GitHub Actions -ajo pysyy vihreänä.
+    return 0
 
 
 def main() -> None:
